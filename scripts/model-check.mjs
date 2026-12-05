@@ -1,0 +1,30 @@
+// Meaningful model invariants: neutral missing data, signed saturation, history,
+// chain caps, calibration from data, identity invariance, same plans in both views.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { generate, parseSnapshot, verifyBoard } from '../lib/model.ts';
+const path = process.argv[2] || '../token-radar-01-kit/input/snapshot.json';
+const s = parseSnapshot(readFileSync(path, 'utf8')), E = globalThis.ScopeEngine, r = generate(s);
+verifyBoard(r.board, s);
+const p = r.board[0], score = patch => E.score({ ...p, ...patch }, s.as_of, r.calibration);
+assert.equal(score({ change_7d: null }).model.growth_multiplier, 1);
+assert.equal(score({ change_7d: 0 }).model.growth_multiplier, 1);
+assert(score({ change_7d: -20 }).implied_value_usd < score({ change_7d: 0 }).implied_value_usd);
+assert(score({ change_7d: 20 }).implied_value_usd > score({ change_7d: 0 }).implied_value_usd);
+assert.equal(score({ change_7d: 200 }).implied_value_usd, score({ change_7d: 20000 }).implied_value_usd);
+assert.equal(score({ change_7d: -80 }).implied_value_usd, score({ change_7d: -200 }).implied_value_usd);
+assert.equal(score({ listed_at: null }).model.maturity_multiplier, 1);
+assert.equal(score({ listed_at: s.as_of }).model.maturity_multiplier, 1);
+assert(score({ listed_at: '2020-01-01' }).model.maturity_multiplier > score({ listed_at: '2026-01-01' }).model.maturity_multiplier);
+assert.equal(score({ chains: Array(9).fill('one') }).model.chain_multiplier, 1);
+assert.equal(score({ chains: Array.from({ length: 20 }, (_, i) => 'c' + i) }).model.chain_multiplier, 1.24);
+assert.equal(score({ name: 'Identity changed', slug: 'identity-changed' }).implied_value_usd, p.implied_value_usd);
+const altered = E.calibrate(s.protocols.map(p => ({ ...p, mcap_usd: p.mcap_usd === null ? null : p.mcap_usd * 2 })));
+assert.equal(altered.global, r.calibration.global * 2);
+assert.equal(E.score(p, s.as_of, altered).implied_value_usd, Math.round(p.model.base_usd * 2 * p.model.growth_multiplier * p.model.maturity_multiplier * p.model.chain_multiplier));
+const shuffled = generate({ ...s, protocols: s.protocols.slice().reverse(), watchlist: s.watchlist.slice().reverse() });
+assert.deepEqual(shuffled.board, r.board);
+assert.deepEqual(shuffled.calibration, r.calibration);
+assert(r.live.every(p => !E.preToken(p) && !r.board.some(b => b.slug === p.slug)));
+assert(r.board.every(p => JSON.stringify(p.farm_steps) === JSON.stringify(E.farm(p, p.age_days))));
+console.log('PASS model invariants: neutral nulls, signed caps, maturity, chain cap, data calibration, identity invariance, ordering and shared plans.');
